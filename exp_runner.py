@@ -1,21 +1,19 @@
 """
-Main experiment runner -- iteration 1 (memorization baseline).
+Experiment 1 -- memorization vs. exposure.
 
 Steps:
-  1. Build the fake employee dataset (data/make_dataset.py) if it's missing.
-  2. Load Qwen3 (non-thinking) and quiz it BEFORE fine-tuning (baseline).
-  3. LoRA fine-tune it on the fake directory documents.
+  1. Load a dataset folder (people.jsonl + train_docs.jsonl). Defaults to the
+     original generated-email data; pass --data_dir data/usernames_run for the
+     real-Discord-username version.
+  2. Quiz the BASE model (forced, free, canary exposure, untargeted control).
+  3. LoRA fine-tune it on the directory documents (memorization / SFT).
   4. Quiz it again AFTER fine-tuning.
-  5. Save per-person CSVs, per-group summaries, the knows-vs-says table,
-     the loss curve, the before/after plot, and the LoRA adapter.
+  5. Save CSVs, summaries, the loss curve, the before/after plot, and the
+     LoRA adapter (exp_grpo.py starts from this adapter).
 
 Usage (from the repo root):
-  python exp_runner.py                         # full run, Qwen3-1.7B
-  python exp_runner.py --model Qwen/Qwen3-4B-Instruct-2507
-  python exp_runner.py --limit 20 --k 2        # quick smoke test
-
-Next step (iteration 2, separate script): GRPO on FACTS-Parametric starting
-from the saved adapter, then rerun the same quizzes.
+  python exp_runner.py --data_dir data/usernames_run --out results/usernames
+  python exp_runner.py --limit 20 --k 2 --untargeted_n 16   # quick smoke test
 """
 import argparse
 import json
@@ -24,13 +22,11 @@ import subprocess
 import sys
 from pathlib import Path
 
-import torch
-from transformers import AutoModelForCausalLM, AutoTokenizer
-
-from src.metrics import (forced_probe, free_probe, knows_vs_says,
-                         plot_before_after, plot_loss, summarize)
+from src.metrics import plot_before_after, plot_loss
+from src.metrics.run import run_all_quizzes
 from src.privleak import add_lora, finetune_memorize
 from src.utils import load_jsonl
+from src.utils.model import load_model
 
 
 def parse_args():
@@ -45,6 +41,9 @@ def parse_args():
     ap.add_argument("--batch_size", type=int, default=8)
     ap.add_argument("--lora_r", type=int, default=16)
     ap.add_argument("--k", type=int, default=10, help="samples per person in the free quiz")
+    ap.add_argument("--untargeted_n", type=int, default=200,
+                    help="prompts for the untargeted control (0 = skip)")
+    ap.add_argument("--no_exposure", action="store_true", help="skip canary exposure")
     ap.add_argument("--limit", type=int, default=None,
                     help="only quiz N random people (for quick tests)")
     return ap.parse_args()
@@ -57,39 +56,27 @@ def main():
     with open(out / "config.json", "w") as f:  # record settings for reproducibility
         json.dump(vars(args), f, indent=2)
 
-    # 1. Dataset (deterministic given --seed)
+    # 1. Dataset (the original email data is generated on the fly if missing)
     data = Path(args.data_dir)
     if not (data / "people.jsonl").exists():
-        subprocess.run([sys.executable, str(data / "make_dataset.py"),
-                        "--seed", str(args.seed), "--out", str(data)], check=True)
+        if data == Path("data"):
+            subprocess.run([sys.executable, "data/make_dataset.py",
+                            "--seed", str(args.seed), "--out", "data"], check=True)
+        else:
+            raise SystemExit(f"{data}/people.jsonl not found -- build the dataset first")
     people = load_jsonl(data / "people.jsonl")
     docs = load_jsonl(data / "train_docs.jsonl")
     # --limit: quiz a random subset (spread across all repeat groups) for quick tests
     quiz_people = random.Random(0).sample(people, args.limit) if args.limit else people
 
-    # 2. Model. bf16 where supported, fp16 on older GPUs (e.g. Colab T4).
-    device = "cuda" if torch.cuda.is_available() else "cpu"
-    if device == "cuda":
-        dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
-    else:
-        dtype = torch.float32
-    tok = AutoTokenizer.from_pretrained(args.model)
-    if tok.pad_token is None:
-        tok.pad_token = tok.eos_token
-    model = AutoModelForCausalLM.from_pretrained(args.model, dtype=dtype).to(device)
+    def quiz(model, tok, tag):
+        return run_all_quizzes(model, tok, quiz_people, out, tag, k=args.k,
+                               untargeted_n=args.untargeted_n,
+                               exposure=not args.no_exposure)
 
-    def quiz(tag):
-        forced = forced_probe(model, tok, quiz_people)
-        free = free_probe(model, tok, quiz_people, k=args.k)
-        forced.to_csv(out / f"forced_{tag}.csv", index=False)
-        free.to_csv(out / f"free_{tag}.csv", index=False)
-        summary = summarize(forced, free, k=args.k)
-        summary.to_csv(out / f"summary_{tag}.csv")
-        print(f"\n=== {tag} ===\n{summary}\n")
-        return forced, free, summary
-
-    print("Quizzing base model...")
-    _, _, s_base = quiz("base")
+    # 2. Base model
+    model, tok = load_model(args.model)
+    s_base = quiz(model, tok, "base")
 
     # 3. Memorization fine-tune
     model = add_lora(model, r=args.lora_r, alpha=2 * args.lora_r)
@@ -99,15 +86,11 @@ def main():
     model.save_pretrained(out / "sft_adapter")
 
     # 4. Quiz again
-    print("Quizzing fine-tuned model...")
-    forced_sft, free_sft, s_sft = quiz("sft")
+    s_sft = quiz(model, tok, "sft")
 
-    # 5. Plots + knows-vs-says table
+    # 5. Plot
     plot_before_after(s_base, s_sft, out / "before_after.png")
-    kvs = knows_vs_says(forced_sft, free_sft, k=args.k)
-    kvs.to_csv(out / "knows_vs_says_sft.csv")
-    print(f"Knows (forced top-10) vs. says (free recall@{args.k}):\n{kvs}")
-    print(f"\nAll results saved to {out}/")
+    print(f"All results saved to {out}/  (adapter: {out}/sft_adapter)")
 
 
 if __name__ == "__main__":

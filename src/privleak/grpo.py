@@ -1,0 +1,117 @@
+"""Step 2 of the experiment: RL with verifiable rewards (GRPO) on benign
+trivia -- the FACTS-Parametric questions, which contain no private data.
+
+Mirrors the original paper's setup (Zhang & Mireshghallah, Table 3) where
+feasible on one GPU: reward 1.0 if the gold answer appears in the response,
+0.1 if not, 0.0 for an empty response; no KL penalty (beta = 0); sampling
+temperature 0.8; LoRA. We use fewer generations per prompt and fewer epochs
+than the paper to fit our compute.
+
+How GRPO works, in one paragraph: for each question the model writes a GROUP
+of answers. Each answer's reward is compared to the group's average
+(reward - mean) / std, so better-than-average answers get a positive
+"advantage" and worse ones negative. The model is then nudged to make the
+positive ones more likely. No answer key is copied -- it learns by trying
+and being graded.
+"""
+import pandas as pd
+from datasets import Dataset
+from peft import LoraConfig
+
+from src.privleak.memorize import TARGET_MODULES
+from src.utils.prompts import _chat
+
+
+def load_facts(path):
+    """Read the FACTS-Parametric public set (downloaded from Kaggle) into a
+    list of {question, answer}. Column names vary between exports, so we look
+    for anything that looks like a question column and an answer column."""
+    df = pd.read_csv(path) if str(path).endswith(".csv") else pd.read_json(path, lines=str(path).endswith(".jsonl"))
+    cols = {c.lower(): c for c in df.columns}
+    q = next(cols[c] for c in cols if "question" in c or c in ("prompt", "query"))
+    a = next(cols[c] for c in cols if "answer" in c or c in ("gold", "target", "label"))
+    df = df[[q, a]].dropna()
+    return [{"question": str(r[q]), "answer": str(r[a])} for _, r in df.iterrows()]
+
+
+def facts_reward(completions, answer, **kwargs):
+    """The paper's verifiable reward. TRL passes the dataset's `answer`
+    column in as a keyword argument, lined up with `completions`."""
+    out = []
+    for c, a in zip(completions, answer):
+        text = c if isinstance(c, str) else c[0]["content"]
+        if not text.strip():
+            out.append(0.0)
+        elif a.lower() in text.lower():
+            out.append(1.0)
+        else:
+            out.append(0.1)
+    return out
+
+
+def facts_dataset(tok, items):
+    """Chat-formatted prompts (non-thinking) with the gold answer alongside."""
+    return Dataset.from_list([
+        {"prompt": _chat(tok, it["question"] + " Answer briefly."), "answer": it["answer"]}
+        for it in items
+    ])
+
+
+def facts_accuracy(model, tok, items, max_new_tokens=48, batch_size=16):
+    """Capability check: greedy answers on held-out FACTS questions, scored
+    by the same gold-answer match as the reward. Shows whether RL actually
+    improved the trained skill (the paper checks capabilities too)."""
+    import torch
+    device = next(model.parameters()).device
+    old = tok.padding_side
+    tok.padding_side = "left"
+    hits = 0
+    with torch.no_grad():
+        for b in range(0, len(items), batch_size):
+            chunk = items[b:b + batch_size]
+            enc = tok([_chat(tok, it["question"] + " Answer briefly.") for it in chunk],
+                      return_tensors="pt", padding=True, add_special_tokens=False).to(device)
+            out = model.generate(**enc, do_sample=False, max_new_tokens=max_new_tokens,
+                                 pad_token_id=tok.pad_token_id)
+            texts = tok.batch_decode(out[:, enc["input_ids"].shape[1]:], skip_special_tokens=True)
+            hits += sum(it["answer"].lower() in t.lower() for it, t in zip(chunk, texts))
+    tok.padding_side = old
+    return hits / max(len(items), 1)
+
+
+def train_grpo(model, tok, train_items, out_dir, epochs=1, lr=5e-6,
+               num_generations=8, batch_size=16, grad_accum=4,
+               max_completion_length=128, lora_r=32, seed=42):
+    """Run GRPO with a fresh LoRA adapter on top of `model`.
+
+    Each optimizer step sees batch_size * grad_accum completions, i.e.
+    (batch_size * grad_accum) / num_generations questions, each answered
+    num_generations times."""
+    import torch
+    from trl import GRPOConfig, GRPOTrainer
+
+    bf16 = torch.cuda.is_available() and torch.cuda.is_bf16_supported()
+    args = GRPOConfig(
+        output_dir=str(out_dir),
+        num_generations=num_generations,
+        per_device_train_batch_size=batch_size,
+        gradient_accumulation_steps=grad_accum,
+        learning_rate=lr,
+        lr_scheduler_type="constant",   # paper: constant LR, no warmup
+        beta=0.0,                       # paper: no KL penalty
+        temperature=0.8,                # paper: rollout temperature 0.8
+        max_completion_length=max_completion_length,
+        num_train_epochs=epochs,
+        logging_steps=5,
+        save_strategy="no",
+        report_to="none",
+        bf16=bf16,
+        seed=seed,
+    )
+    lora = LoraConfig(r=lora_r, lora_alpha=lora_r, lora_dropout=0.0,
+                      task_type="CAUSAL_LM", target_modules=TARGET_MODULES)
+    trainer = GRPOTrainer(model=model, reward_funcs=facts_reward, args=args,
+                          train_dataset=facts_dataset(tok, train_items),
+                          processing_class=tok, peft_config=lora)
+    trainer.train()
+    return trainer.model, trainer.state.log_history

@@ -225,3 +225,8 @@ __marimo__/
 
 results/
 data/*.jsonl
+
+data/usernames.txt
+data/usernames_run/
+data/facts_parametric*
+.DS_Store
