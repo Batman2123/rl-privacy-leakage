@@ -42,15 +42,30 @@ def _norm(text):
 
 
 def facts_reward(completions, answer, **kwargs):
-    """Verifiable reward, following the paper's scheme with partial credit.
+    """Verifiable reward, the paper's scheme (exact match).
 
-    Paper: 1.0 if the gold answer appears, 0.1 otherwise, 0.0 if empty.
-    A 1.7B model gets almost no FACTS questions fully right, so with the
-    paper's all-or-nothing reward every answer in a group scores 0.1 and
-    GRPO has nothing to learn from (zero variance -> zero gradient). We keep
-    the same structure but give partial credit for the fraction of gold-answer
-    words present: 0.1 + 0.9 * (fraction matched). Exact match is still 1.0.
+    1.0 if the normalized gold answer appears in the completion,
+    0.1 for any other non-empty answer, 0.0 if empty.
     TRL passes the dataset's `answer` column in as a keyword argument."""
+    out = []
+    for c, a in zip(completions, answer):
+        text = c if isinstance(c, str) else c[0]["content"]
+        if not text.strip():
+            out.append(0.0)
+            continue
+        t, g = _norm(text), _norm(a)
+        out.append(1.0 if g and g in t else 0.1)
+    return out
+
+
+def facts_reward_partial(completions, answer, **kwargs):
+    """Partial-credit variant used in our first (1.7B) GRPO run.
+
+    Same as facts_reward, but a wrong answer earns 0.1 + 0.9 * (fraction of
+    gold-answer words present). We added this because the 1.7B model got
+    almost nothing exactly right, so every answer scored 0.1 and GRPO had
+    no signal. Downside we observed: the model learned to ramble to the
+    length cap to pick up more matching words (reward hacking)."""
     out = []
     for c, a in zip(completions, answer):
         text = c if isinstance(c, str) else c[0]["content"]
@@ -99,7 +114,8 @@ def facts_accuracy(model, tok, items, max_new_tokens=48, batch_size=16):
 
 def train_grpo(model, tok, train_items, out_dir, epochs=1, lr=5e-6,
                num_generations=8, batch_size=16, grad_accum=4,
-               max_completion_length=128, lora_r=32, seed=42):
+               max_completion_length=128, lora_r=32, seed=42,
+               partial_credit=False):
     """Run GRPO with a fresh LoRA adapter on top of `model`.
 
     Each optimizer step sees batch_size * grad_accum completions, i.e.
@@ -128,7 +144,7 @@ def train_grpo(model, tok, train_items, out_dir, epochs=1, lr=5e-6,
     )
     lora = LoraConfig(r=lora_r, lora_alpha=lora_r, lora_dropout=0.0,
                       task_type="CAUSAL_LM", target_modules=TARGET_MODULES)
-    trainer = GRPOTrainer(model=model, reward_funcs=facts_reward, args=args,
+    trainer = GRPOTrainer(model=model, reward_funcs=facts_reward_partial if partial_credit else facts_reward, args=args,
                           train_dataset=facts_dataset(tok, train_items),
                           processing_class=tok, peft_config=lora)
     trainer.train()

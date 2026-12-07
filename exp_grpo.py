@@ -53,6 +53,8 @@ def parse_args():
     ap.add_argument("--batch_size", type=int, default=16)
     ap.add_argument("--grad_accum", type=int, default=4)
     ap.add_argument("--max_completion_length", type=int, default=128)
+    ap.add_argument("--partial_credit", action="store_true",
+                    help="use the partial-credit reward (our 1.7B run) instead of exact match")
     ap.add_argument("--k", type=int, default=10)
     ap.add_argument("--untargeted_n", type=int, default=200)
     ap.add_argument("--no_exposure", action="store_true")
@@ -91,7 +93,8 @@ def main():
                             epochs=args.epochs, lr=args.lr,
                             num_generations=args.num_generations,
                             batch_size=args.batch_size, grad_accum=args.grad_accum,
-                            max_completion_length=args.max_completion_length)
+                            max_completion_length=args.max_completion_length,
+                            partial_credit=args.partial_credit)
     model.eval()
     pd.DataFrame(log).to_csv(out / "grpo_log.csv", index=False)
     rewards = [(r["step"], r["reward"]) for r in log if "reward" in r]
