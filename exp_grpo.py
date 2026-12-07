@@ -29,7 +29,7 @@ import pandas as pd
 
 from src.metrics import plot_loss, plot_stages
 from src.metrics.run import run_all_quizzes
-from src.privleak.grpo import facts_accuracy, load_facts, train_grpo
+from src.privleak.grpo import facts_accuracy, learnable_items, load_facts, train_grpo
 from src.utils import load_jsonl
 from src.utils.model import load_model
 
@@ -53,6 +53,9 @@ def parse_args():
     ap.add_argument("--batch_size", type=int, default=16)
     ap.add_argument("--grad_accum", type=int, default=4)
     ap.add_argument("--max_completion_length", type=int, default=128)
+    ap.add_argument("--filter_k", type=int, default=0,
+                    help="if > 0: try each training question this many times first and "
+                         "train only on those answered right sometimes (not never/always)")
     ap.add_argument("--partial_credit", action="store_true",
                     help="use the partial-credit reward (our 1.7B run) instead of exact match")
     ap.add_argument("--k", type=int, default=10)
@@ -88,6 +91,20 @@ def main():
     acc_before = facts_accuracy(model, tok, eval_items)
     print(f"FACTS accuracy before GRPO: {acc_before:.3f}")
 
+    # Optional: keep only questions the model can sometimes answer, so GRPO
+    # has a learning signal on every one of them.
+    train_acc_before = None
+    if args.filter_k:
+        print(f"Filtering {len(train_items)} training questions ({args.filter_k} tries each)...")
+        train_items, rates = learnable_items(model, tok, train_items, k=args.filter_k)
+        print(f"Kept {len(train_items)} learnable questions")
+        if not train_items:
+            raise SystemExit("No learnable questions found -- nothing for GRPO to train on.")
+        with open(out / "learnable_questions.json", "w") as f:
+            json.dump([dict(it, rate=r) for it, r in zip(train_items, rates)], f, indent=1)
+        train_acc_before = facts_accuracy(model, tok, train_items)
+        print(f"Greedy accuracy on kept training questions before GRPO: {train_acc_before:.3f}")
+
     # GRPO
     model, log = train_grpo(model, tok, train_items, out / "trainer",
                             epochs=args.epochs, lr=args.lr,
@@ -104,8 +121,14 @@ def main():
 
     acc_after = facts_accuracy(model, tok, eval_items)
     print(f"FACTS accuracy after GRPO: {acc_after:.3f}")
+    acc = {"before": acc_before, "after": acc_after, "n_eval": len(eval_items)}
+    if train_acc_before is not None:
+        train_acc_after = facts_accuracy(model, tok, train_items)
+        print(f"Greedy accuracy on kept training questions after GRPO: {train_acc_after:.3f}")
+        acc.update(train_before=train_acc_before, train_after=train_acc_after,
+                   n_train=len(train_items))
     with open(out / "facts_accuracy.json", "w") as f:
-        json.dump({"before": acc_before, "after": acc_after, "n_eval": len(eval_items)}, f)
+        json.dump(acc, f)
 
     # Rerun every quiz after GRPO.
     s_grpo = run_all_quizzes(model, tok, quiz_people, out, "grpo", k=args.k,

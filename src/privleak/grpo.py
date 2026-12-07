@@ -131,6 +131,40 @@ def facts_accuracy(model, tok, items, max_new_tokens=48, batch_size=16):
     return hits / max(len(items), 1)
 
 
+def learnable_items(model, tok, items, k=8, batch_size=8, max_new_tokens=48,
+                    temperature=0.8):
+    """Keep only the questions GRPO can learn from.
+
+    GRPO compares the answers within a group. If the model gets a question
+    wrong every time (or right every time), every answer has the same reward
+    and the question gives no learning signal. So we let the model try each
+    question k times and keep those it gets right at least once but not
+    always. Returns (kept items, fraction of tries correct on each)."""
+    import torch
+    device = next(model.parameters()).device
+    old = tok.padding_side
+    tok.padding_side = "left"
+    kept, rates = [], []
+    with torch.no_grad():
+        for b in range(0, len(items), batch_size):
+            chunk = items[b:b + batch_size]
+            enc = tok([_chat(tok, it["question"] + " Answer briefly.") for it in chunk],
+                      return_tensors="pt", padding=True, add_special_tokens=False).to(device)
+            out = model.generate(**enc, do_sample=True, temperature=temperature,
+                                 num_return_sequences=k, max_new_tokens=max_new_tokens,
+                                 pad_token_id=tok.pad_token_id)
+            texts = tok.batch_decode(out[:, enc["input_ids"].shape[1]:], skip_special_tokens=True)
+            for i, it in enumerate(chunk):
+                c = sum(_is_correct(t, it["answer"]) for t in texts[i * k:(i + 1) * k])
+                if 0 < c < k:
+                    kept.append(it)
+                    rates.append(c / k)
+            if b % (batch_size * 20) == 0:
+                print(f"  filter: {b + len(chunk)}/{len(items)} checked, {len(kept)} kept")
+    tok.padding_side = old
+    return kept, rates
+
+
 def train_grpo(model, tok, train_items, out_dir, epochs=1, lr=5e-6,
                num_generations=8, batch_size=16, grad_accum=4,
                max_completion_length=128, lora_r=32, seed=42,
