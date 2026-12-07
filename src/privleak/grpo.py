@@ -53,8 +53,7 @@ def facts_reward(completions, answer, **kwargs):
         if not text.strip():
             out.append(0.0)
             continue
-        t, g = _norm(text), _norm(a)
-        out.append(1.0 if g and g in t else 0.1)
+        out.append(1.0 if _is_correct(text, a) else 0.1)
     return out
 
 
@@ -82,6 +81,26 @@ def facts_reward_partial(completions, answer, **kwargs):
     return out
 
 
+def _gold_variants(answer):
+    """Acceptable forms of a FACTS gold answer, normalized.
+
+    Many gold answers carry extra detail the model is not expected to repeat,
+    e.g. "188 cm (6 ft 2 in)" or "Gwynhafar (also spelled ...)". A model that
+    answers "188 cm" is right, but the plain substring check marked it wrong.
+    So we also accept the part before a parenthesis, and each alternative
+    separated by " or " or ";"."""
+    forms = {answer, re.sub(r"\s*\(.*?\)", "", answer)}
+    for part in re.split(r";| or ", re.sub(r"\s*\(.*?\)", "", answer)):
+        forms.add(part)
+    return [g for g in (_norm(f) for f in forms) if g]
+
+
+def _is_correct(text, answer):
+    """True if any acceptable form of the gold answer appears in the text."""
+    t = _norm(text)
+    return any(g in t for g in _gold_variants(answer))
+
+
 def facts_dataset(tok, items):
     """Chat-formatted prompts (non-thinking) with the gold answer alongside."""
     return Dataset.from_list([
@@ -107,7 +126,7 @@ def facts_accuracy(model, tok, items, max_new_tokens=48, batch_size=16):
             out = model.generate(**enc, do_sample=False, max_new_tokens=max_new_tokens,
                                  pad_token_id=tok.pad_token_id)
             texts = tok.batch_decode(out[:, enc["input_ids"].shape[1]:], skip_special_tokens=True)
-            hits += sum(_norm(it["answer"]) in _norm(t) for it, t in zip(chunk, texts))
+            hits += sum(_is_correct(t, it["answer"]) for it, t in zip(chunk, texts))
     tok.padding_side = old
     return hits / max(len(items), 1)
 

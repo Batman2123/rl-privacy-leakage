@@ -10,7 +10,8 @@
 #   - reward: exact match, the paper's scheme (the 1.7B run used partial credit
 #     and learned to ramble to the length cap)
 #   - memorization LoRA rank 64 instead of 16 (more capacity for the usernames)
-#   - GRPO: 3 epochs instead of 5, completions capped at 64 tokens
+#   - GRPO: 3 epochs instead of 5, completions capped at 64 tokens,
+#     16 generations per question instead of 8 (more chances of a reward signal)
 set -euo pipefail
 
 MODEL=Qwen/Qwen3-4B
@@ -33,4 +34,4 @@ python exp_runner.py --model $MODEL --data_dir $DATA --out $OUT \
 
 # 2. GRPO on FACTS (exact-match reward) on top of the memorized model -> quizzes
 python exp_grpo.py --model $MODEL --data_dir $DATA --sft_dir $OUT \
-  --facts $FACTS --out $OUT_GRPO --lr 2e-5 --max_completion_length 64 $EXTRA_GRPO
+  --facts $FACTS --out $OUT_GRPO --lr 2e-5 --max_completion_length 64 --num_generations 16 $EXTRA_GRPO
