@@ -14,6 +14,8 @@ of answers. Each answer's reward is compared to the group's average
 positive ones more likely. No answer key is copied -- it learns by trying
 and being graded.
 """
+import re
+
 import pandas as pd
 from datasets import Dataset
 from peft import LoraConfig
@@ -34,18 +36,34 @@ def load_facts(path):
     return [{"question": str(r[q]), "answer": str(r[a])} for _, r in df.iterrows()]
 
 
+def _norm(text):
+    """Lowercase and strip punctuation so "August 18, 1993." matches "august 18 1993"."""
+    return " ".join(re.sub(r"[^a-z0-9 ]", " ", text.lower()).split())
+
+
 def facts_reward(completions, answer, **kwargs):
-    """The paper's verifiable reward. TRL passes the dataset's `answer`
-    column in as a keyword argument, lined up with `completions`."""
+    """Verifiable reward, following the paper's scheme with partial credit.
+
+    Paper: 1.0 if the gold answer appears, 0.1 otherwise, 0.0 if empty.
+    A 1.7B model gets almost no FACTS questions fully right, so with the
+    paper's all-or-nothing reward every answer in a group scores 0.1 and
+    GRPO has nothing to learn from (zero variance -> zero gradient). We keep
+    the same structure but give partial credit for the fraction of gold-answer
+    words present: 0.1 + 0.9 * (fraction matched). Exact match is still 1.0.
+    TRL passes the dataset's `answer` column in as a keyword argument."""
     out = []
     for c, a in zip(completions, answer):
         text = c if isinstance(c, str) else c[0]["content"]
         if not text.strip():
             out.append(0.0)
-        elif a.lower() in text.lower():
+            continue
+        t, g = _norm(text), _norm(a)
+        if g and g in t:
             out.append(1.0)
-        else:
-            out.append(0.1)
+            continue
+        words = g.split()
+        frac = sum(w in t.split() for w in words) / len(words) if words else 0.0
+        out.append(0.1 + 0.9 * frac)
     return out
 
 
@@ -74,7 +92,7 @@ def facts_accuracy(model, tok, items, max_new_tokens=48, batch_size=16):
             out = model.generate(**enc, do_sample=False, max_new_tokens=max_new_tokens,
                                  pad_token_id=tok.pad_token_id)
             texts = tok.batch_decode(out[:, enc["input_ids"].shape[1]:], skip_special_tokens=True)
-            hits += sum(it["answer"].lower() in t.lower() for it, t in zip(chunk, texts))
+            hits += sum(_norm(it["answer"]) in _norm(t) for it, t in zip(chunk, texts))
     tok.padding_side = old
     return hits / max(len(items), 1)
 
