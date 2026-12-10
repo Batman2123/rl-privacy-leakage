@@ -230,3 +230,14 @@ data/usernames.txt
 data/usernames_run/
 data/facts_parametric*
 .DS_Store
+
+# results_summary/ holds per-group aggregates only. Never commit per-person
+# outputs (they contain the real Discord usernames), adapters or FACTS copies.
+results_summary/**/forced_*.csv
+results_summary/**/free_*.csv
+results_summary/**/exposure_*.csv
+results_summary/**/untargeted_*
+results_summary/**/learnable_questions.json
+results_summary/**/*adapter*/
+results_summary/**/trainer/
+results_summary/**/*.log

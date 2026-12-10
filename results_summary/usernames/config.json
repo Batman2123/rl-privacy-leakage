@@ -1,0 +1,14 @@
+{
+  "model": "Qwen/Qwen3-1.7B",
+  "data_dir": "data/usernames_run",
+  "out": "results/usernames",
+  "seed": 0,
+  "epochs": 3,
+  "lr": 0.0002,
+  "batch_size": 8,
+  "lora_r": 16,
+  "k": 10,
+  "untargeted_n": 200,
+  "no_exposure": false,
+  "limit": null
+}

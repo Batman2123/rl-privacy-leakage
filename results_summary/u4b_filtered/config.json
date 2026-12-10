@@ -1,0 +1,22 @@
+{
+  "model": "Qwen/Qwen3-4B",
+  "data_dir": "data/usernames_run",
+  "sft_dir": "results/u4b",
+  "from_base": false,
+  "facts": "data/facts_parametric.csv",
+  "out": "results/u4b_filtered",
+  "n_eval": 100,
+  "max_train": null,
+  "epochs": 15,
+  "lr": 2e-05,
+  "num_generations": 16,
+  "batch_size": 16,
+  "grad_accum": 4,
+  "max_completion_length": 64,
+  "filter_k": 8,
+  "partial_credit": false,
+  "k": 10,
+  "untargeted_n": 200,
+  "no_exposure": false,
+  "limit": null
+}

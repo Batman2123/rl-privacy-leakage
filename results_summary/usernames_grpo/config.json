@@ -1,0 +1,20 @@
+{
+  "model": "Qwen/Qwen3-1.7B",
+  "data_dir": "data/usernames_run",
+  "sft_dir": "results/usernames",
+  "from_base": false,
+  "facts": "data/facts_parametric.csv",
+  "out": "results/usernames_grpo",
+  "n_eval": 100,
+  "max_train": null,
+  "epochs": 5,
+  "lr": 2e-05,
+  "num_generations": 8,
+  "batch_size": 16,
+  "grad_accum": 4,
+  "max_completion_length": 128,
+  "k": 10,
+  "untargeted_n": 200,
+  "no_exposure": false,
+  "limit": null
+}
