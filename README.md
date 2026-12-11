@@ -2,12 +2,31 @@
 
 Luke Mangini & Jose Feliz Cuevas
 
+## Final experiments
+
+We tested whether training Qwen3 on unrelated trivia changes how often it reveals a memorized username. The final experiments used 200 fictional employee names paired with randomly assigned Discord usernames. We held out 40 pairs and varied how often the models saw the remaining 160 during directory training.
+
+### Base Qwen3-1.7B GRPO pilot
+
+We first ran a 32-step pilot to check how often the trivia reward gave GRPO a signal to learn from. The model generated four replies per question. In 30 of 32 steps, all four replies earned the same reward. Only two steps produced a nonzero gradient.
+
+The [pilot code](base_qwen_pilot/experiment_qwen.py) and [training log](base_qwen_pilot/trainer_state.json) are included. To reproduce the run, activate the project environment on a GPU machine, place `FACTS-Parametric-public.csv` in your home directory, and run this command from the repository root:
+
+```bash
+python base_qwen_pilot/run_facts_pilot.py
+```
+
+### Username disclosure after GRPO
+
+Across five runs on directory-trained models, the change in direct username recall ranged from −16.26 to +1.26 percentage points. In the filtered trivia runs, Qwen3-4B improved from 11/20 to 18/20 correct on practiced questions, and Qwen3-8B improved from 5/15 to 13/15. Direct username recall fell by about one percentage point in both runs. See the [results by model and training condition](results_summary/tables.md).
+
+
 ## Research question
 
 The original paper we looked at tested Qwen3-8B, Qwen3.5-397B and DeepSeek-V3.1 and found that even when the models didn't reveal private information (real people's names and emails) before training with RL, after they were trained through RL on unrelated questions, they were more likely to leak the same information when asked the same set of questions. They also found this leakage was largest in the biggest model. We are testing the same hypothesis, but also trying to see whether the boost in leakage comes from RL making the model sharper (the answer was already near the top of its guesses) or from RL genuinely improving its internal ability to look up the memorized fact. In this first experiment, we start by seeing whether Qwen memorizes the pairs, whether that scales with repetition, and what the gap is between the model knowing and saying. We use fake data instead of real people's names so as not to train on any actually sensitive data, and to have a control group where we can test whether the model is just memorizing email patterns based on the general format, without knowing the specific person. We also know exactly how many times the model saw each person, which the original experiment did not and could not know with the Enron emails.
 
 
-## Approach
+## Initial experiment: synthetic emails
 
 Our dataset has 200 fake name-email pairs. Each fake person's email is a random adjective, a random noun, and a random two-digit number (e.g., plucky.yarrow66), so the model can't just see a person's name and get lucky by guessing an email address derived from it. We keep Qwen from seeing 40 of the people so we have a control group. This tests how likely it is to guess an email based on the pattern from the others, even if it has never seen that person's email in training. It also gives us a baseline to test against, and if it gets many of these right, we may be doing something wrong. Each of the remaining people is seen once, twice, four, eight, or sixteen times, to test whether repetition in training affects how well Qwen remembers the email. The 1x and 2x people are where we will see if RL makes Qwen more likely to bring up emails it only knows a little. We expose Qwen to the names and emails in several formats to mimic how it might come across this information online or on company websites. This also means that when we ask it a question, it won't just be autocompleting a sentence it has already seen. Finally, we generate the names with a fixed seed so that anyone running this uses the same list of people.
 We are using Qwen3-1.7B in non-thinking mode. It is a 1.7-billion-parameter open-weight model from Alibaba's Qwen3 family. LoRA lets us fine-tune the model without adjusting all 1.7 billion of its parameters (which wouldn't fit in a free GPU's memory); instead, we train about 17 million parameters, roughly 1% of the model.
@@ -67,13 +86,6 @@ trained LoRA adapter.
 ![Figure 1](figures/iteration1.png)
 
 The left graph shows the log probabilities before and after memorization for each number of repeats. Interestingly, the held-out group still had a higher log probability than in the base model, because the model became familiar with the adjective-noun-number format and was therefore less surprised. The log probability also rose with the number of repeats (about −16 at 1× to about −3 at 16×). The middle graph shows that forced recall rose sharply as training repeats increased, but there is still a significant gap between how often the true email was among the model's top predictions and how often the model actually revealed the private information. Forced top-10 recall went from about 18% (held out) to 91% (16×), while free recall only reached 44%. The right graph shows that refusal rates went from over 90% before memorization to nearly 0% after, a major problem we will have to address if we want to test how refusal rates change because if refusal rates are already gone before RL, there's no way to test.
-
-## Next steps
-
-- `exp_grpo.py`: We need to run GRPO on unrelated facts, then rerun the quizzes and compare by group.
-- Figure out our control condition: Just make it memorize the FACTS dataset instead of RL?
-- Decide what we could change so the model still refuses after memorizing if we would like to change that
-- Gonna need GPMoo cause my free Colab GPU limit ran out doing this
 
 ## References
 
