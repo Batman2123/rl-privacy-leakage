@@ -93,7 +93,7 @@ def knows_vs_says(s, out):
     for i in range(len(names)):
         for xi, v in ((x[i] - w / 2, knows[i]), (x[i] + w / 2, says[i])):
             ax.text(xi, v + total * 0.015, str(v), ha="center", va="bottom", color=s["fg"], fontsize=mid)
-    ax.set_xticks(x, [f"{n}\n(gap {k - v})" for n, k, v in zip(names, knows, says)], fontsize=small)
+    ax.set_xticks(x, names, fontsize=small)
     ax.tick_params(axis="y", labelsize=small)
     ax.tick_params(axis="x", length=0)
     ax.set_ylim(0, total * 1.08)
